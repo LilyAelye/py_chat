@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OBS Live Chat</title>
+    <style>
+        @import url("https://use.typekit.net/npz0xkb.css");
+        
+    </style>
+    <link rel="stylesheet" href="themes/nightlight/sky/style.css"> 
+    <!-- use  
+    <link rel="stylesheet" href="themes/nightlight/sky/style.css">  \ Nightlight sky theme 
+    <link rel="stylesheet" href="themes/daydream/sunday/style.css">  \ Daydream > Sunday theme.
+    <link rel="stylesheet" href="themes/capputin/matte/style.css">  \ (Joke?) Matte theme to go with the colors along of Capputin Matte.
+    -->
+
+</head>
+
+<body>
+
+
+<div
+    class="chat-container"
+    id="chatContainer"
+></div>
+
+
+<script>
+
+    const renderedMessageIds = new Set();
+
+    const chatContainer =
+        document.getElementById('chatContainer');
+
+
+    /*
+     * Platform icons.
+     */
+    const PLATFORM_ICONS = {
+
+        youtube: `
+            <svg viewBox="0 0 24 24">
+                <path d="
+                    M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136
+                    C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505
+                    A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12
+                    s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136
+                    c1.871.505 9.376.505 9.376.505s7.505 0
+                    9.377-.505a3.015 3.015 0 0 0 2.122-2.136
+                    C24 15.93 24 12 24 12s0-3.93-.502-5.814z
+                    M9.545 15.568V8.432L15.818 12l-6.273 3.568z
+                "/>
+            </svg>
+        `,
+
+        twitch: `
+            <svg viewBox="0 0 24 24">
+                <path d="
+                    M11.571 4.714h1.715v5.143h-1.715zm4.715 0H18
+                    v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24
+                    l4.286-4.286h3.428L22.286 12V0zm14.571 11.143
+                    l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714z
+                "/>
+            </svg>
+        `
+    };
+
+    function escapeHtml(str) {
+
+        if (
+            str === null ||
+            str === undefined
+        ) {
+            return "";
+        }
+
+        return String(str)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+    }
+
+
+    /*
+     * Escape an attribute value.
+     */
+    function escapeAttribute(str) {
+
+        if (
+            str === null ||
+            str === undefined
+        ) {
+            return "";
+        }
+
+        return String(str)
+            .replace(/&/g, "&amp;")
+            .replace(/"/g, "&quot;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+    }
+
+
+    /*
+     * Render a Twitch message with Twitch emotes.
+     *
+     * Expected JSON:
+     *
+     * {
+     *     "message": "Kappa",
+     *     "emotes": [
+     *         {
+     *             "id": "25",
+     *             "start": 0,
+     *             "end": 4
+     *         }
+     *     ]
+     * }
+     *
+     * Twitch positions are inclusive.
+     *
+     * Therefore:
+     *
+     * start = 0
+     * end   = 4
+     *
+     * means characters 0 through 4:
+     *
+     * Kappa
+     * (This is too nerdy for some people. I'm sorry!!)
+     */
+    function renderMessageWithEmotes(
+        message,
+        emotes
+    ) {
+
+        /*
+         * No emotes:
+         * just render normal Unicode text.
+         */
+        if (
+            !Array.isArray(emotes) ||
+            emotes.length === 0
+        ) {
+            return escapeHtml(message);
+        }
+
+
+        /*
+         * Sort emotes by their position in the message.
+         */
+        const sortedEmotes = [...emotes].sort(
+            (a, b) => {
+                return Number(a.start) - Number(b.start);
+            }
+        );
+
+
+        let result = "";
+
+        let currentPosition = 0;
+
+
+        for (const emote of sortedEmotes) {
+
+            const start = Number(emote.start);
+            const end = Number(emote.end);
+
+
+            /*
+             * Validate the positions.
+             */
+            if (
+                !Number.isInteger(start) ||
+                !Number.isInteger(end) ||
+                start < 0 ||
+                end < start ||
+                start < currentPosition ||
+                start >= message.length
+            ) {
+                continue;
+            }
+
+
+            /*
+             * Add normal text before the emote.
+             */
+            if (start > currentPosition) {
+
+                result += escapeHtml(
+                    message.slice(
+                        currentPosition,
+                        start
+                    )
+                );
+            }
+
+
+            /*
+             * Get the actual emote text.
+             *
+             * Twitch's end position is inclusive,
+             * hence end + 1.
+             */
+            const emoteText =
+                message.slice(
+                    start,
+                    end + 1
+                );
+
+
+            /*
+             * Twitch CDN URL.
+             *
+             * The ID comes directly from Twitch IRC.
+             *
+             * This works for:
+             *
+             * - Global emotes
+             * - Channel emotes
+             * - Other Twitch emotes returned by IRC
+             */
+            const emoteUrl =
+                "https://static-cdn.jtvnw.net/" +
+                "emoticons/v2/" +
+                encodeURIComponent(emote.id) +
+                "/default/dark/3.0";
+
+
+            /*
+             * Insert the actual image.
+             */
+            result += `
+                <img
+                    class="twitch-emote"
+                    src="${escapeAttribute(emoteUrl)}"
+                    alt="${escapeAttribute(emoteText)}"
+                    title="${escapeAttribute(emoteText)}"
+                >
+            `;
+
+
+            /*
+             * Move past this emote.
+             */
+            currentPosition = end + 1;
+        }
+
+
+        /*
+         * Add any text after the final emote.
+         */
+        if (
+            currentPosition < message.length
+        ) {
+
+            result += escapeHtml(
+                message.slice(
+                    currentPosition
+                )
+            );
+        }
+
+
+        return result;
+    }
+
+
+    /*
+     * Fetch chat.json.
+     */
+    async function fetchChat() {
+
+        try {
+
+            const response = await fetch(
+                "chat.json?t=" + Date.now(),
+                {
+                    cache: "no-store"
+                }
+            );
+
+
+            if (!response.ok) {
+                return;
+            }
+
+
+            const messages =
+                await response.json();
+
+
+            messages.forEach(msg => {
+
+                /*
+                 * Don't render the same message twice.
+                 */
+                if (
+                    renderedMessageIds.has(msg.id)
+                ) {
+                    return;
+                }
+
+
+                renderedMessageIds.add(
+                    msg.id
+                );
+
+
+                /*
+                 * Platform.
+                 */
+                const platformKey =
+                    (msg.platform || "")
+                    .toLowerCase();
+
+
+                const platformSvg =
+                    PLATFORM_ICONS[
+                        platformKey
+                    ] || "";
+
+
+                /*
+                 * Create card.
+                 */
+                const card =
+                    document.createElement(
+                        "div"
+                    );
+
+                card.className =
+                    "chat-card";
+
+
+                /*
+                 * Render message.
+                 *
+                 * This is where the Twitch
+                 * emote array is consumed.
+                 */
+                const renderedMessage =
+                    renderMessageWithEmotes(
+                        msg.message || "",
+                        msg.emotes
+                    );
+
+
+                /*
+                 * Safely handle avatar URL.
+                 */
+                const iconUrl =
+                    escapeAttribute(
+                        msg.icon || ""
+                    );
+
+
+                /*
+                 * Safely handle username.
+                 */
+                const author =
+                    escapeHtml(
+                        msg.author || ""
+                    );
+
+
+                /*
+                 * Insert card.
+                 */
+                card.innerHTML = `
+
+                    <div class="card-header">
+
+                        <img
+                            src="${iconUrl}"
+                            class="usricon"
+                            alt=""
+                        >
+                        <div class="user_name_bubble" style="width:fit-content; height:fit-content;border-radius: 4px; color: #fff; font-size: 0.8em; display:inline-block; transform: perspective(1000px) rotateY(30deg); ">
+                            
+                            <span class="author">
+                                ${author}
+                            </span>
+                        </div>
+
+                        <span
+                            class="platform-badge ${escapeAttribute(platformKey)}"
+                        >
+                            ${platformSvg}
+                        </span>
+
+                    </div>
+
+                    <div class="message">
+                        ${renderedMessage}
+                    </div>
+
+                `;
+
+
+                /*
+                 * Newest message goes at the top.
+                 */
+                chatContainer.prepend(card);
+
+
+                /*
+                 * Remove the message after
+                 * five seconds.
+                 */
+                setTimeout(() => {
+
+                    card.classList.add(
+                        "fade-out"
+                    );
+
+
+                    setTimeout(() => {
+
+                        card.remove();
+
+                    }, 1000);
+
+                }, 20000);
+
+            });
+
+
+            /*
+             * Keep at most 20 messages
+             * currently displayed.
+             */
+            while (
+                chatContainer.children.length > 20
+            ) {
+
+                chatContainer.removeChild(
+                    chatContainer.lastChild
+                );
+            }
+
+
+        } catch (err) {
+
+            /*
+             * Ignore transient errors.
+             *
+             * OBS may occasionally read chat.json
+             * while Python is replacing it.
+             */
+        }
+    }
+
+
+    /*
+     * Check chat.json every 200ms.
+     */
+    setInterval(
+        fetchChat,
+        200
+    );
+
+
+    /*
+     * Initial fetch.
+     */
+    fetchChat();
+
+</script>
+
+
+</body>
+</html>
